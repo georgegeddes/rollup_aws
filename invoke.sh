@@ -6,6 +6,12 @@
 #   ./invoke.sh '{"last_days": 7}'      # any rollup payload (see README)
 #   ./invoke.sh '{"json": true}'
 #
+# Pass the project key(s) directly in the payload (comma-separated for multiple):
+#   ./invoke.sh '{"last_days": 7, "project": "IN,POH"}'
+#
+# To override other Lambda env vars at invocation time, include an "env" key:
+#   ./invoke.sh '{"last_days": 7, "env": {"BEDROCK_MODEL_ID": "..."}}'
+#
 # Overridable via env: AWS_PROFILE (coaa), AWS_REGION (us-east-1),
 # ROLLUP_FUNCTION (rollup).
 set -euo pipefail

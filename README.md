@@ -68,6 +68,7 @@ multi-line text on stdout. The single argument is the JSON payload (default
 ./invoke.sh '{"week_of": "2026-02-09", "json": true}'    # that week, raw JSON
 ./invoke.sh '{"last_days": 7, "email": true}'            # weekly report, emailed now
 ./invoke.sh '{"from": "2026-02-01", "to": "2026-02-14", "debug": true}'
+./invoke.sh '{"last_days": 7, "project": "IN,POH", "env": {"BEDROCK_REGION": "us-west-2"}}'  # multiple projects + env override
 ```
 
 **Pipe / post-process** the output like any other command:

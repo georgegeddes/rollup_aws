@@ -10,11 +10,15 @@ Invoke payload (all optional) controls the reporting window, mirroring the CLI:
     {"last_days": 7}                                -> --last-days 7
     {"week_of": "2026-02-09"}                       -> --week-of 2026-02-09
     {"from": "2026-02-01", "to": "2026-02-14"}      -> --from ... --to ...
+    {"project": "IN"}                               -> --project IN  (default: "IN")
+    {"project": "IN,POH"}                           -> queries both projects
 
 Output mode (optional):
-    (default)        -> Bedrock per-assignee summary (plain text)
-    {"json": true}   -> raw rollup JSON, no summarization
-    {"raw": true}    -> rollup's pretty-printed text, no summarization
+    (default)                -> Bedrock summary grouped by person (plain text)
+    {"group_by": "project"}  -> Bedrock summary grouped by project, then person
+    {"json": true}           -> raw rollup JSON, no summarization
+    {"raw": true}            -> rollup's pretty-printed text, no summarization
+    {"raw": true, "group_by": "project"}  -> raw text grouped by project
     {"debug": true}  -> {"model": <chosen id>, "summary": <text>}
     {"email": true}  -> also publish the result to the SNS topic (SNS_TOPIC_ARN),
                         which fans out to the subscribed recipients. The weekly
@@ -41,7 +45,7 @@ _cached_model = None  # winning model id, reused across warm invocations
 # fallbacks only if no Haiku model is access-enabled in the account.
 _FAMILY_PREFS = ("haiku", "sonnet", "opus")
 
-SYSTEM_PROMPT = """\
+SYSTEM_PROMPT_BY_PERSON = """\
 You are a precise engineering status-report writer. You receive a JSON array of
 Jira tickets for one reporting period. Each ticket has: key, summary, status,
 assignee, labels, pr_links, and comments (each with author, body, created).
@@ -52,15 +56,37 @@ Rules:
 - Include every distinct assignee present in the data. Put "Unassigned" last.
 - For each assignee, output a "## <Assignee name>" header, then 5-10 concise
   bullet points ("- ...") describing what they did or are working on this period.
-- Each bullet has two parts: (1) the work item, citing its ticket key, e.g.
-  "(IN-1234)"; and (2) a brief progress note -- one short sentence on the current
-  state -- derived from that ticket's COMMENTS (what's been done, what's in
-  flight, any blocker or next step). When a ticket has no comments in the data,
-  fall back to its status (e.g. "Done", "In Review", "Blocked / Waiting").
+- Each bullet must start with the ticket key in brackets, e.g. "[IN-1234]",
+  followed by the work item and a brief progress note -- one short sentence on
+  the current state -- derived from that ticket's COMMENTS (what's been done,
+  what's in flight, any blocker or next step). When a ticket has no comments in
+  the data, fall back to its status (e.g. "Done", "In Review", "Blocked / Waiting").
+  Format: "- [IN-1234] <summary> — <progress note>"
 - Ground the progress note in the actual comment text; do not speculate beyond
   the data. Keep each bullet to one or two sentences.
 - If a person has little activity, write only as many meaningful bullets as the
   data supports (fewer than 5 is fine) -- never invent or pad work.
+- No preamble, no closing remarks. Output plain markdown only.
+"""
+
+SYSTEM_PROMPT_BY_PROJECT = """\
+You are a precise engineering status-report writer. You receive a JSON array of
+Jira tickets for one reporting period. Each ticket has: key, project, summary,
+status, assignee, labels, pr_links, and comments (each with author, body, created).
+
+Produce a stand-up-style rollup ORGANIZED BY PROJECT, then by assignee within
+each project.
+
+Rules:
+- Use a "## <PROJECT KEY>" header for each distinct project present in the data.
+- Under each project, use "### <Assignee name>" for each assignee active in that
+  project, with 5–10 concise bullet points per assignee.
+- Each bullet must start with the ticket key in brackets, e.g. "[IN-1234]",
+  followed by the work item and a brief progress note derived from that ticket's
+  COMMENTS. When no comments exist, fall back to status.
+  Format: "- [IN-1234] <summary> — <progress note>"
+- Ground notes in actual comment text; do not speculate beyond the data.
+- Put "Unassigned" last within each project section.
 - No preamble, no closing remarks. Output plain markdown only.
 """
 
@@ -97,8 +123,11 @@ def _run_rollup(event: dict, as_json: bool) -> str:
     from rollup.cli import main
 
     argv = _date_argv(event)
+    argv += ["--project", event.get("project", "IN")]
     if as_json:
         argv.append("--json")
+    else:
+        argv += ["--group-by", event.get("group_by", "person")]
     buf = io.StringIO()
     try:
         with redirect_stdout(buf):
@@ -168,14 +197,15 @@ def _rank_models(region: str) -> list[str]:
     return ordered
 
 
-def _summarize(tickets_json: str, region: str):
+def _summarize(tickets_json: str, region: str, group_by: str = "person"):
     """Summarize via Bedrock Converse, trying ranked models until one works."""
     import boto3
     from botocore.exceptions import ClientError
 
     global _cached_model
     runtime = boto3.client("bedrock-runtime", region_name=region)
-    system = [{"text": SYSTEM_PROMPT}]
+    prompt = SYSTEM_PROMPT_BY_PROJECT if group_by == "project" else SYSTEM_PROMPT_BY_PERSON
+    system = [{"text": prompt}]
     messages = [{"role": "user", "content": [
         {"text": "Summarize this Jira rollup data (JSON array of tickets):\n\n" + tickets_json}
     ]}]
@@ -235,9 +265,13 @@ def _publish_email(text: str, event: dict) -> None:
 
 def handler(event, context):
     event = event or {}
+    # Merge any env overrides from the payload before anything else reads os.environ.
+    for k, v in (event.get("env") or {}).items():
+        os.environ[k] = str(v)
     _ensure_token()
     region = os.environ.get("BEDROCK_REGION") or os.environ.get("AWS_REGION") or "us-east-1"
 
+    group_by = event.get("group_by", "person")
     model_id = None
     if event.get("raw"):
         text = _run_rollup(event, as_json=False)
@@ -251,7 +285,7 @@ def handler(event, context):
             except json.JSONDecodeError:
                 tickets = None
             if tickets:
-                model_id, text = _summarize(tickets_json, region)
+                model_id, text = _summarize(tickets_json, region, group_by)
             else:
                 text = "No tickets found for this period."
 

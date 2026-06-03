@@ -83,7 +83,7 @@ PR_PATTERN = re.compile(
 )
 
 
-def search_issues(domain: str, auth: str, project: str, start: str, end: str):
+def search_issues(domain: str, auth: str, project: str, start: str, end: str) -> list:
     status_list = ", ".join(f'"{s}"' for s in STATUSES)
     jql = (
         f'project = "{project}" AND status CHANGED TO ({status_list}) '
@@ -131,7 +131,7 @@ def fetch_dev_status_prs(domain: str, auth: str, issue_id: str) -> list[str]:
         return []
 
 
-def build_ticket(issue: dict, domain: str, auth: str, start: str, end: str) -> dict:
+def build_ticket(issue: dict, domain: str, auth: str, start: str, end: str, project: str) -> dict:
     fields = issue["fields"]
     key = issue["key"]
     issue_id = issue["id"]
@@ -172,6 +172,7 @@ def build_ticket(issue: dict, domain: str, auth: str, start: str, end: str) -> d
 
     return {
         "key": key,
+        "project": project,
         "summary": fields.get("summary", ""),
         "status": status,
         "assignee": assignee,
@@ -202,15 +203,27 @@ def _adf_to_text(body) -> str:
 STATUS_ORDER = ["In Progress", "In Review", "Waiting", "Blocked", "Done"]
 
 
-def pretty_print(tickets: list[dict]):
-    if not tickets:
-        print("No tickets found for this week.")
-        return
+def _print_ticket(t: dict, show_assignee: bool = True, show_status: bool = False):
+    print(f"\n  [{t['key']}] {t['summary']}")
+    if show_assignee:
+        print(f"    Assignee : {t['assignee']}")
+    if show_status:
+        print(f"    Status   : {t['status']}")
+    if t["labels"]:
+        print(f"    Labels   : {', '.join(t['labels'])}")
+    if t["pr_links"]:
+        print(f"    PR/MR    : {', '.join(t['pr_links'])}")
+    if t["comments"]:
+        print(f"    Comments ({len(t['comments'])}):")
+        for c in t["comments"]:
+            snippet = c["body"][:120].replace("\n", " ")
+            print(f"      - {c['author']} ({c['created'][:10]}): {snippet}")
 
+
+def _print_by_status(tickets: list[dict], show_assignee: bool = True):
     grouped: dict[str, list[dict]] = {}
     for t in tickets:
         grouped.setdefault(t["status"], []).append(t)
-
     for status in STATUS_ORDER:
         group = grouped.pop(status, [])
         if not group:
@@ -219,26 +232,44 @@ def pretty_print(tickets: list[dict]):
         print(f"  {status.upper()}")
         print(f"{'=' * 60}")
         for t in group:
-            print(f"\n  [{t['key']}] {t['summary']}")
-            print(f"    Assignee : {t['assignee']}")
-            if t["labels"]:
-                print(f"    Labels   : {', '.join(t['labels'])}")
-            if t["pr_links"]:
-                print(f"    PR/MR    : {', '.join(t['pr_links'])}")
-            if t["comments"]:
-                print(f"    Comments ({len(t['comments'])}):")
-                for c in t["comments"]:
-                    snippet = c["body"][:120].replace("\n", " ")
-                    print(f"      - {c['author']} ({c['created'][:10]}): {snippet}")
-
-    # any remaining statuses not in STATUS_ORDER
+            _print_ticket(t, show_assignee=show_assignee)
     for status, group in grouped.items():
         print(f"\n{'=' * 60}")
         print(f"  {status.upper()}")
         print(f"{'=' * 60}")
         for t in group:
-            print(f"\n  [{t['key']}] {t['summary']}")
-            print(f"    Assignee : {t['assignee']}")
+            _print_ticket(t, show_assignee=show_assignee)
+
+
+def pretty_print_by_project(tickets: list[dict]):
+    if not tickets:
+        print("No tickets found for this week.")
+        return
+    projects = sorted(set(t["project"] for t in tickets))
+    for project in projects:
+        if len(projects) > 1:
+            print(f"\n{'#' * 60}")
+            print(f"  PROJECT: {project}")
+            print(f"{'#' * 60}")
+        _print_by_status([t for t in tickets if t["project"] == project])
+
+
+def pretty_print_by_person(tickets: list[dict]):
+    if not tickets:
+        print("No tickets found for this week.")
+        return
+    grouped: dict[str, list[dict]] = {}
+    for t in tickets:
+        grouped.setdefault(t["assignee"], []).append(t)
+    names = sorted(n for n in grouped if n != "Unassigned")
+    if "Unassigned" in grouped:
+        names.append("Unassigned")
+    for name in names:
+        print(f"\n{'=' * 60}")
+        print(f"  {name.upper()}")
+        print(f"{'=' * 60}")
+        for t in grouped[name]:
+            _print_ticket(t, show_assignee=False, show_status=True)
 
 
 # ---------------------------------------------------------------------------
@@ -266,8 +297,10 @@ Examples:
                    help="Jira API token (env: JIRA_API_TOKEN)")
     p.add_argument("--domain", default=os.environ.get("JIRA_DOMAIN"),
                    help="Jira domain (env: JIRA_DOMAIN)")
-    p.add_argument("--project", default=os.environ.get("PROJECT_KEY"),
-                   help="Jira project key (env: PROJECT_KEY)")
+    p.add_argument("--project", default=None,
+                   help="Jira project key(s), comma-separated")
+    p.add_argument("--group-by", dest="group_by", choices=("person", "project"),
+                   default="person", help="Group output by person (default) or project")
     p.add_argument("--json", action="store_true", dest="as_json",
                    help="Output raw JSON")
     p.add_argument("--week-of", dest="week_of", default=None,
@@ -324,18 +357,26 @@ def main(argv: list[str] | None = None):
         start, end = week_window(ref)
         display_end = str(datetime.strptime(end, "%Y-%m-%d").date() - timedelta(days=1))
 
+    projects = [p.strip() for p in args.project.split(",") if p.strip()]
+    if not projects:
+        print("Error: PROJECT_KEY / --project must not be empty", file=sys.stderr)
+        sys.exit(1)
+
     auth = _auth_header(args.email, args.token)
 
-    print(f"Fetching tickets for {args.project} ({start} to {display_end})...", file=sys.stderr)
-    issues = search_issues(args.domain, auth, args.project, start, end)
-    print(f"Found {len(issues)} ticket(s).", file=sys.stderr)
-
-    tickets = [build_ticket(i, args.domain, auth, start, end) for i in issues]
+    tickets = []
+    for project in projects:
+        print(f"Fetching tickets for {project} ({start} to {display_end})...", file=sys.stderr)
+        issues = search_issues(args.domain, auth, project, start, end)
+        print(f"  Found {len(issues)} ticket(s).", file=sys.stderr)
+        tickets.extend(build_ticket(i, args.domain, auth, start, end, project) for i in issues)
 
     if args.as_json:
         print(json.dumps(tickets, indent=2))
+    elif args.group_by == "project":
+        pretty_print_by_project(tickets)
     else:
-        pretty_print(tickets)
+        pretty_print_by_person(tickets)
 
 
 if __name__ == "__main__":

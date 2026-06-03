@@ -28,11 +28,6 @@ variable "jira_domain" {
   default     = "insightsoftmax.atlassian.net"
 }
 
-variable "project_key" {
-  description = "Jira project key (PROJECT_KEY)."
-  type        = string
-  default     = "IN"
-}
 
 variable "jira_token_path" {
   description = "Local path to a file containing the Jira API token. Read at apply time and stored in SSM."

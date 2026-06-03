@@ -160,7 +160,6 @@ resource "aws_lambda_function" "rollup" {
     variables = {
       JIRA_EMAIL           = var.jira_email
       JIRA_DOMAIN          = var.jira_domain
-      PROJECT_KEY          = var.project_key
       JIRA_TOKEN_SSM_PARAM = aws_ssm_parameter.jira_token.name
       # Empty => function auto-discovers the cheapest available Claude model and
       # uses the Lambda's own region. Set to pin a specific model / region.
