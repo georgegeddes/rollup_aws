@@ -16,8 +16,13 @@
 # ROLLUP_FUNCTION (rollup).
 set -euo pipefail
 
-PROFILE="${AWS_PROFILE:-coaa}"
-REGION="${AWS_REGION:-us-east-1}"
+export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+export AWS_REGION
+if [[ ! (-v AWS_ACCESS_KEY_ID && -v AWS_SECRET_ACCESS_KEY) ]]; then
+	AWS_PROFILE="${AWS_PROFILE:-coaa}"
+	export AWS_PROFILE
+fi
+AWS_REGION="${AWS_REGION:-us-east-1}"
 FUNCTION="${ROLLUP_FUNCTION:-rollup}"
 # Default to an empty JSON object. Written as an if-statement because the
 # `${1:-{}}` shorthand mis-parses: bash closes the expansion at the first `}`,
@@ -38,8 +43,6 @@ trap 'rm -f "$req" "$resp"' EXIT
 printf '%s' "$PAYLOAD" >"$req"
 
 aws lambda invoke \
-  --profile "$PROFILE" \
-  --region "$REGION" \
   --function-name "$FUNCTION" \
   --payload "fileb://$req" \
   "$resp" >/dev/null
