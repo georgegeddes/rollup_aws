@@ -77,18 +77,19 @@ def week_window(reference: datetime | None = None):
 # Data fetching
 # ---------------------------------------------------------------------------
 
-STATUSES = ("In Progress", "Waiting", "Blocked", "In Review", "Done")
 PR_PATTERN = re.compile(
     r"https?://(?:github\.com|gitlab\.com)/[^\s\"'>]+(?:pull|merge_requests)/\d+"
 )
 
 
 def search_issues(domain: str, auth: str, project: str, start: str, end: str) -> list:
-    status_list = ", ".join(f'"{s}"' for s in STATUSES)
-    jql = (
-        f'project = "{project}" AND status CHANGED TO ({status_list}) '
-        f'DURING ("{start}", "{end}")'
+    jql = f'''
+    project = "{project}"
+    AND (
+      (updated >= "{start}" AND updated <= "{end}")
+      OR (status CHANGED DURING ("{start}", "{end}"))
     )
+    '''
     issues = []
     next_page_token = None
     while True:
